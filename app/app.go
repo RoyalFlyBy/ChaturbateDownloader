@@ -183,7 +183,13 @@ func (a *App) GetHLSManifest(ctx context.Context, model string) (*chaturbate_api
 	if err != nil {
 		return nil, fmt.Errorf("chaturbate_api.RequestGetHLSManifest: %w", err)
 	}
+	// Keep the multipart Content-Type the request was built with; only the
+	// browser headers are replaced.
+	contentType := req.Header.Get("Content-Type")
 	req.Header = DefaultHeaders(chaturbate_constants.BaseURL)
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
 
 	resp, err := a.DownloadClient.Do(req)
 	if err != nil {
@@ -217,10 +223,11 @@ func (a *App) VersionRoutine() string {
 
 	latestVersion, err := CurrentCodeBase.GetLatestVersion(context.Background(), nil)
 	if err != nil {
-		if strings.Contains(err.Error(), "repository has no tags") {
-			return result.String()
+		// A failed version check must not stop the download.
+		if a.BLog != nil {
+			a.BLog.Debug(fmt.Sprintf("VersionRoutine: CurrentCodeBase.GetLatestVersion: %s", err.Error()))
 		}
-		panic(fmt.Errorf("CurrentCodeBase.GetLatestVersion: %w", err))
+		return result.String()
 	}
 	markVersionChecked()
 
