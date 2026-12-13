@@ -14,7 +14,6 @@ import (
 	"github.com/BRUHItsABunny/bunterm"
 	gokhttp_download "github.com/BRUHItsABunny/gOkHttp-download"
 	gokhttp_requests "github.com/BRUHItsABunny/gOkHttp/requests"
-	chaturbate_api "github.com/BRUHItsABunny/go-chaturbate/api"
 	chaturbate_constants "github.com/BRUHItsABunny/go-chaturbate/constants"
 )
 
@@ -50,9 +49,9 @@ func main() {
 	}
 
 	appData.BLog.Debug(fmt.Sprintf("MAIN THREAD: Current ModelId: %s", modelId))
-	hlsManifest, err := appData.Client.GetHLSManifest(context.Background(), modelId)
+	hlsManifest, err := appData.GetHLSManifest(context.Background(), modelId)
 	if err != nil {
-		err = fmt.Errorf("appData.Client.GetHLSManifest: %w", err)
+		err = fmt.Errorf("appData.GetHLSManifest: %w", err)
 		appData.BLog.Error(fmt.Sprintf("MAIN Thread: %s", err.Error()))
 		os.Exit(1)
 	}
@@ -82,10 +81,10 @@ func main() {
 	}
 	appData.BLog.Debug(fmt.Sprintf("Downloading file: %s", fileName))
 
-	mediaHeaders := chaturbate_api.DefaultHeaders(chaturbate_constants.BaseURL)
-	mediaHeaders["sec-fetch-site"] = []string{"cross-site"}
+	mediaHeaders := app.DefaultHeaders(chaturbate_constants.BaseURL)
+	mediaHeaders.Set("sec-fetch-site", "cross-site")
 	mediaHeaders["origin"] = []string{chaturbate_constants.BaseURL[:len(chaturbate_constants.BaseURL)-1]}
-	delete(mediaHeaders, "x-requested-with")
+	mediaHeaders.Del("x-requested-with")
 	reqOpts := []gokhttp_requests.Option{
 		gokhttp_requests.NewHeaderOption(mediaHeaders),
 	}

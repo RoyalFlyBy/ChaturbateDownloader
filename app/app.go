@@ -11,10 +11,15 @@ import (
 	"time"
 
 	"github.com/BRUHItsABunny/bunnlog"
+	gokhttp "github.com/BRUHItsABunny/gOkHttp"
 	gokhttp_download "github.com/BRUHItsABunny/gOkHttp-download"
-	gokhttp_client "github.com/BRUHItsABunny/gOkHttp/client"
-	chaturbate_client "github.com/BRUHItsABunny/go-chaturbate/client"
+	gokhttp_ja3spoof "github.com/BRUHItsABunny/gOkHttp-ja3spoof"
+	chaturbate_api "github.com/BRUHItsABunny/go-chaturbate/api"
+	chaturbate_constants "github.com/BRUHItsABunny/go-chaturbate/constants"
+	oohttp "github.com/BRUHItsABunny/oohttp"
 	"github.com/BRUHItsABunny/stringvarformatter"
+	browserutil "github.com/RoyalFlyBy/go-browser-util"
+	utls "github.com/refraction-networking/utls"
 )
 
 var FMTVars = []string{
@@ -31,10 +36,31 @@ var FMTVars = []string{
 	":TS_DOWNLOAD_STARTED",
 }
 
+// browserHeaderOrder is the order a Chrome fetch/XHR request sends its headers
+// in. Headers absent from a request are skipped; unlisted ones follow.
+var browserHeaderOrder = []string{
+	"sec-ch-ua",
+	"sec-ch-ua-mobile",
+	"sec-ch-ua-platform",
+	"user-agent",
+	"content-type",
+	"accept",
+	"origin",
+	"sec-fetch-site",
+	"sec-fetch-mode",
+	"sec-fetch-dest",
+	"referer",
+	"accept-encoding",
+	"accept-language",
+	"cookie",
+}
+
+// pseudoHeaderOrder is Chrome's HTTP/2 pseudo-header order.
+var pseudoHeaderOrder = []string{":method", ":authority", ":scheme", ":path"}
+
 type App struct {
 	Cfg            *Config
 	BLog           *bunnlog.BunnyLog
-	Client         *chaturbate_client.ChaturbateClient
 	DownloadClient *http.Client
 	SessionFile    *os.File
 	Stats          *gokhttp_download.GlobalDownloadTracker
@@ -51,11 +77,6 @@ func NewApp() (*App, error) {
 	}
 
 	err = result.SetupHTTPClient()
-	if err != nil {
-		return nil, err
-	}
-
-	err = result.SetupClient()
 	if err != nil {
 		return nil, err
 	}
@@ -103,16 +124,72 @@ func (a *App) SetupLogger() error {
 
 func (a *App) SetupHTTPClient() error {
 	var err error
-	a.DownloadClient, err = gokhttp_client.NewHTTPClient()
+	a.DownloadClient, err = NewSpoofedHTTPClient()
 	if err != nil {
-		return fmt.Errorf("client.NewHTTPClient: %w", err)
+		return fmt.Errorf("NewSpoofedHTTPClient: %w", err)
 	}
 	return nil
 }
 
-func (a *App) SetupClient() (err error) {
-	a.Client, err = chaturbate_client.NewChaturbateClient(a.DownloadClient)
-	return err
+// NewSpoofedHTTPClient builds a Chrome-impersonating client, following the
+// setup gOkHttp-ja3spoof's tests use. HelloChrome_Auto picks the newest preset
+// the utls fork ships, so the TLS fingerprint advances with the dependency.
+func NewSpoofedHTTPClient() (*http.Client, error) {
+	return gokhttp.NewHTTPClient(
+		gokhttp_ja3spoof.NewJa3SpoofingOptionV2(nil, &utls.HelloChrome_Auto),
+		&gokhttp_ja3spoof.HTTP2ParametersOption{
+			HeaderTableSize:       65536,
+			EnablePush:            0,
+			MaxConcurrentStreams:  -1,
+			InitialWindowSize:     6291456,
+			MaxFrameSize:          -1,
+			MaxHeaderListSize:     262144,
+			WindowUpdateIncrement: 15663105,
+			HTTP2PriorityFrameSettings: &oohttp.HTTP2PriorityFrameSettings{
+				PriorityFrames: []*oohttp.HTTP2Priority{},
+				HeaderFrame:    &oohttp.HTTP2Priority{StreamDep: 0, Exclusive: true, Weight: 255},
+			},
+		},
+	)
+}
+
+// DefaultHeaders is the replacement for chaturbate_api.DefaultHeaders: it
+// keeps the same shape (browser headers plus the XHR headers when a referrer
+// is given) but takes the browser part from go-browser-util's embedded Chrome
+// release data, so it tracks the latest stable version.
+func DefaultHeaders(referrer string) http.Header {
+	h := browserutil.GetBrowserHeaders(nil)
+	h.Set("accept", "*/*")
+	h.Set("accept-language", "en-US,en;q=0.9")
+	h.Set("sec-gpc", "1")
+	if len(referrer) > 0 {
+		h.Set("referer", referrer)
+		h.Set("sec-fetch-site", "same-origin")
+		h.Set("sec-fetch-mode", "cors")
+		h.Set("sec-fetch-dest", "empty")
+		h.Set("x-requested-with", "XMLHttpRequest")
+	}
+
+	h[oohttp.HeaderOrderKey] = browserHeaderOrder
+	h[oohttp.PHeaderOrderKey] = pseudoHeaderOrder
+	return h
+}
+
+// GetHLSManifest requests the stream manifest. The chaturbate client library
+// builds its headers internally, so the request is built here where they can
+// use DefaultHeaders.
+func (a *App) GetHLSManifest(ctx context.Context, model string) (*chaturbate_api.HLSManifestResponse, error) {
+	req, err := chaturbate_api.RequestGetHLSManifest(ctx, model)
+	if err != nil {
+		return nil, fmt.Errorf("chaturbate_api.RequestGetHLSManifest: %w", err)
+	}
+	req.Header = DefaultHeaders(chaturbate_constants.BaseURL)
+
+	resp, err := a.DownloadClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("a.DownloadClient.Do: %w", err)
+	}
+	return chaturbate_api.ObjectParser(chaturbate_api.HLSManifestResponse{}, resp)
 }
 
 const versionCacheFile = "version_check.cache"
