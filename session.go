@@ -206,6 +206,7 @@ func (a *account) setupPush(ctx context.Context, client library, env downloader.
 		return nil, fmt.Errorf("pushClient.Register: %w", err)
 	}
 	env.Logger.Info("push device registered with Firebase", "token", shortToken(token))
+	env.Logger.Debug("push token", "token", token)
 	if err = a.saveDevice(pushClient.Firebase.Device); err != nil {
 		env.Logger.Error("the push device could not be saved", "error", err)
 	}
