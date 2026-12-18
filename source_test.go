@@ -18,6 +18,7 @@ import (
 	gokhttp_requests "github.com/BRUHItsABunny/gOkHttp/requests"
 	downloader "github.com/BRUHItsABunny/go-downloader"
 	chaturbate_api "github.com/RoyalFlyBy/go-chaturbate/api"
+	chaturbate_push "github.com/RoyalFlyBy/go-chaturbate/push"
 )
 
 // fakeLibrary answers with a manifest per room name. Each call gets its own token in the
@@ -41,6 +42,20 @@ func (f *fakeLibrary) GetHLSManifest(_ context.Context, model string, _ ...gokht
 		f.mu.Unlock()
 	}
 	return &result, nil
+}
+
+func (f *fakeLibrary) GetPushCSRFToken(_ context.Context, _ ...gokhttp_requests.Option) (string, error) {
+	return "csrf", nil
+}
+
+// fakePush hands one notification to the handler, then ends like a closed connection.
+type fakePush struct {
+	payload string
+}
+
+func (f fakePush) Listen(_ context.Context, handler func(*chaturbate_push.Notification), _ *chaturbate_push.ListenOptions) error {
+	handler(&chaturbate_push.Notification{RawData: []byte(f.payload)})
+	return nil
 }
 
 const masterPlaylist = `#EXTM3U
@@ -162,6 +177,112 @@ func TestDownloads(t *testing.T) {
 	code, output, files = run(t, lib, "--list="+list, "--namefmt={id}")
 	if code != downloader.ExitFailed || files != "alice.ts" || !strings.Contains(output, "not public") {
 		t.Errorf("code %d, files %q\n%s", code, files, output)
+	}
+}
+
+func TestWatch(t *testing.T) {
+	server, _ := liveServer(t)
+	lib := &fakeLibrary{manifests: map[string]*chaturbate_api.HLSManifestResponse{
+		"bob": {Success: true, RoomStatus: "public", Url: server + "/master.m3u8"},
+	}}
+	notification := func(title, clickURL string) string {
+		return fmt.Sprintf(`{"title":%q,"options":{"body":"hello","data":{"clickUrl":%q}}}`, title, clickURL)
+	}
+	runWatch := func(args ...string) (int, string, string) {
+		t.Helper()
+		app := New(downloader.Build{})
+		app.New = func(_ context.Context, env downloader.Env) (downloader.Source, error) {
+			return &source{
+				client: lib,
+				env:    env,
+				setupPush: func(context.Context) (pusher, error) {
+					return fakePush{payload: notification("bob is now online!", "/bob/?utm_source=push_notification&utm_medium=browser_push")}, nil
+				},
+			}, nil
+		}
+		folder := t.TempDir()
+		var out, stderr bytes.Buffer
+		args = append(args, "--progress=json", "--output="+folder, "--update_check=false")
+		code := app.Run(context.Background(), args, downloader.Streams{Out: &out, Err: &stderr}, nil)
+		entries, err := os.ReadDir(folder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, entry := range entries {
+			names = append(names, filepath.Base(entry.Name()))
+		}
+		return code, out.String() + stderr.String(), strings.Join(names, ", ")
+	}
+
+	code, output, files := runWatch("--watch=bob", "--namefmt={id}")
+	if code != downloader.ExitOK || files != "bob.ts" {
+		t.Errorf("code %d, files %q\n%s", code, files, output)
+	}
+	// Without a room, every room the site announces is recorded.
+	code, output, files = runWatch("watch", "--namefmt={id}")
+	if code != downloader.ExitOK || files != "bob.ts" {
+		t.Errorf("watch all: code %d, files %q\n%s", code, files, output)
+	}
+	// Several rooms can be given to the watch command.
+	code, output, files = runWatch("watch", "alice", "bob", "--namefmt={id}")
+	if code != downloader.ExitOK || files != "bob.ts" {
+		t.Errorf("watch rooms: code %d, files %q\n%s", code, files, output)
+	}
+	// The same notification for another room, or one that is not about going online,
+	// starts nothing.
+	code, output, files = runWatch("--watch=alice", "--namefmt={id}")
+	if code != downloader.ExitOK || files != "" {
+		t.Errorf("code %d, files %q\n%s", code, files, output)
+	}
+	if room, online := liveRoom(&chaturbate_push.Notification{RawData: []byte(notification("bob sent you a message", "/bob/"))}); room != "" || online {
+		t.Errorf("a message is not going online: got %q, %v", room, online)
+	}
+}
+
+func TestNormalizeArgs(t *testing.T) {
+	cases := []struct {
+		in, want string
+	}{
+		{"--watch", "watch"},
+		{"--quality=720p --watch", "watch --quality=720p"},
+		{"--watch --quality=720p", "watch --quality=720p"},
+		{"-watch", "watch"},
+		{"--watch=", "watch"},
+		{"--watch=bob", "--watch=bob"},
+		{"--watch bob", "--watch bob"},
+		{"watch bob", "watch bob"},
+		{"bob", "bob"},
+		{"-- --watch", "-- --watch"},
+	}
+	for _, c := range cases {
+		if got := strings.Join(NormalizeArgs(strings.Fields(c.in)), " "); got != c.want {
+			t.Errorf("%q: got %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+func TestLiveRoom(t *testing.T) {
+	const sample = `{
+	  "options": {
+	    "body": "A room just went online",
+	    "data": {
+	      "clickUrl": "/bob/?utm_source=push_notification\u0026utm_medium=browser_push\u0026utm_campaign=bob"
+	    }
+	  },
+	  "title": "bob is now online!"
+	}`
+	if room, online := liveRoom(&chaturbate_push.Notification{RawData: []byte(sample)}); room != "bob" || !online {
+		t.Errorf("got %q, %v", room, online)
+	}
+	if _, online := liveRoom(nil); online {
+		t.Error("no notification is not going online")
+	}
+	if _, online := liveRoom(&chaturbate_push.Notification{RawData: []byte("not json")}); online {
+		t.Error("broken JSON is not going online")
+	}
+	if room, online := liveRoom(&chaturbate_push.Notification{RawData: []byte(`{"title":"x is now online!"}`)}); room != "" || online {
+		t.Errorf("no clickUrl: got %q, %v", room, online)
 	}
 }
 

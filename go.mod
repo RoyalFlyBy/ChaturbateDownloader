@@ -5,15 +5,19 @@ go 1.27.5
 require (
 	github.com/BRUHItsABunny/gOkHttp v0.3.12
 	github.com/BRUHItsABunny/gOkHttp-ja3spoof v0.0.30
+	github.com/BRUHItsABunny/go-android-firebase v0.2.3
 	github.com/BRUHItsABunny/go-downloader v0.1.2
 	github.com/BRUHItsABunny/oohttp v0.12.1
 	github.com/RoyalFlyBy/go-chaturbate v0.0.3
 	github.com/refraction-networking/utls v1.8.2
+	google.golang.org/protobuf v1.36.12
 )
 
 require (
+	github.com/BRUHItsABunny/ecego v0.0.1 // indirect
 	github.com/BRUHItsABunny/gOkHttp-advanced-responses v0.3.2 // indirect
 	github.com/BRUHItsABunny/gOkHttp-download v0.5.2 // indirect
+	github.com/BRUHItsABunny/go-android-utils v0.0.27 // indirect
 	github.com/BRUHItsABunny/go-device-utils v0.0.8 // indirect
 	github.com/BRUHItsABunny/gomedia v0.1.1 // indirect
 	github.com/Jeffail/gabs v1.4.0 // indirect
@@ -26,6 +30,7 @@ require (
 	github.com/davecgh/go-spew v1.1.1 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/etherlabsio/go-m3u8 v1.0.0 // indirect
+	github.com/google/uuid v1.6.0 // indirect
 	github.com/klauspost/compress v1.20.2 // indirect
 	github.com/mattn/go-runewidth v0.0.33 // indirect
 	github.com/molecule-man/go-brrr v1.2.0 // indirect
@@ -39,7 +44,6 @@ require (
 	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/term v0.49.0 // indirect
 	golang.org/x/text v0.45.0 // indirect
-	google.golang.org/protobuf v1.36.12 // indirect
 )
 
 replace github.com/refraction-networking/utls => github.com/BRUHItsABunny/utls v1.8.2-chrome-155

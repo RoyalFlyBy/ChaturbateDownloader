@@ -1,0 +1,244 @@
+package chaturbate_downloader
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"net/http"
+	"net/http/cookiejar"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+
+	firebase_api "github.com/BRUHItsABunny/go-android-firebase/api"
+	downloader "github.com/BRUHItsABunny/go-downloader"
+	chaturbate "github.com/RoyalFlyBy/go-chaturbate"
+	chaturbate_client "github.com/RoyalFlyBy/go-chaturbate/client"
+	chaturbate_constants "github.com/RoyalFlyBy/go-chaturbate/constants"
+	chaturbate_push "github.com/RoyalFlyBy/go-chaturbate/push"
+	"google.golang.org/protobuf/encoding/protojson"
+)
+
+// account keeps the login and the push device of one account between runs.
+type account struct {
+	name string
+	// cookies is a Cookie header for a session that was not saved by a login.
+	cookies string
+	// folder replaces the user's configuration folder in tests.
+	folder string
+	mu     sync.Mutex
+}
+
+// savedAccount is what the file of an account holds. Cookies are the login; Device is the
+// virtual phone that receives the push notifications, so that it stays the same one.
+type savedAccount struct {
+	Cookies []*http.Cookie  `json:"cookies,omitempty"`
+	Device  json.RawMessage `json:"device,omitempty"`
+}
+
+func (a *account) flags(flags *flag.FlagSet) {
+	flags.StringVar(&a.name, "account", "default", "which login to use, for more than one")
+	flags.StringVar(&a.cookies, "cookies", "", "Cookie header of a logged-in browser session, instead of a saved login")
+}
+
+func (a *account) commands() []downloader.Command {
+	return []downloader.Command{
+		{Name: "login", Usage: "log in, and remember it", Flags: a.flags, Run: a.login},
+		{Name: "logout", Usage: "forget a login", Flags: a.flags, Run: func(context.Context, *downloader.CommandEnv) error { return a.saveCookies(nil) }},
+	}
+}
+
+func (a *account) path() (string, error) {
+	folder := a.folder
+	if folder == "" {
+		var err error
+		if folder, err = os.UserConfigDir(); err != nil {
+			return "", fmt.Errorf("os.UserConfigDir: %w", err)
+		}
+	}
+	name := downloader.FileName(a.name)
+	if name == "" {
+		return "", downloader.UsageErrorf("--account needs a name")
+	}
+	return filepath.Join(folder, "chaturbate_downloader", name+".json"), nil
+}
+
+// loadFile returns the saved account, or an empty one when there is none.
+func (a *account) loadFile() (*savedAccount, error) {
+	path, err := a.path()
+	if err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(path) //nolint:gosec // our own file
+	if errors.Is(err, os.ErrNotExist) {
+		return &savedAccount{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("os.ReadFile: %w", err)
+	}
+	result := &savedAccount{}
+	if err = json.Unmarshal(data, result); err != nil {
+		return nil, fmt.Errorf("the saved login can't be read, log in again: %w", err)
+	}
+	return result, nil
+}
+
+func (a *account) saveFile(saved *savedAccount) error {
+	path, err := a.path()
+	if err != nil {
+		return err
+	}
+	if len(saved.Cookies) == 0 && len(saved.Device) == 0 {
+		if err = os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("os.Remove: %w", err)
+		}
+		return nil
+	}
+	data, err := json.Marshal(saved) //nolint:gosec // keeping the session is what this is for
+	if err != nil {
+		return fmt.Errorf("json.Marshal: %w", err)
+	}
+	return downloader.SaveFile(path, data, 0o600, true)
+}
+
+// change loads the account, lets change edit it, and saves it again.
+func (a *account) change(edit func(*savedAccount) error) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	saved, err := a.loadFile()
+	if err != nil {
+		return err
+	}
+	if err = edit(saved); err != nil {
+		return err
+	}
+	return a.saveFile(saved)
+}
+
+func (a *account) saveCookies(cookies []*http.Cookie) error {
+	return a.change(func(saved *savedAccount) error {
+		saved.Cookies = cookies
+		return nil
+	})
+}
+
+// loadDevice returns the saved push device, or nil when there is none yet.
+func (a *account) loadDevice() (*firebase_api.FirebaseDevice, error) {
+	saved, err := a.loadFile()
+	if err != nil {
+		return nil, err
+	}
+	if len(saved.Device) == 0 {
+		return nil, nil
+	}
+	device := new(firebase_api.FirebaseDevice)
+	if err = protojson.Unmarshal(saved.Device, device); err != nil {
+		return nil, fmt.Errorf("the saved push device can't be read: %w", err)
+	}
+	return device, nil
+}
+
+func (a *account) saveDevice(device *firebase_api.FirebaseDevice) error {
+	data, err := protojson.Marshal(device)
+	if err != nil {
+		return fmt.Errorf("protojson.Marshal: %w", err)
+	}
+	return a.change(func(saved *savedAccount) error {
+		saved.Device = data
+		return nil
+	})
+}
+
+// attachSession gives the client a cookie jar, with the cookies of --cookies or of the
+// saved login in it.
+func (a *account) attachSession(client *http.Client) error {
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		return fmt.Errorf("cookiejar.New: %w", err)
+	}
+	baseURL, err := url.Parse(chaturbate_constants.BaseURL)
+	if err != nil {
+		return fmt.Errorf("url.Parse: %w", err)
+	}
+	header := strings.TrimSpace(a.cookies)
+	if header == "" {
+		header = strings.TrimSpace(os.Getenv("CHATURBATE_COOKIES"))
+	}
+	if header != "" {
+		jar.SetCookies(baseURL, chaturbate_client.ParseCookieHeader(header))
+	} else {
+		saved, err := a.loadFile()
+		if err != nil {
+			return err
+		}
+		jar.SetCookies(baseURL, saved.Cookies)
+	}
+	client.Jar = jar
+	return nil
+}
+
+// setupPush registers the push device with Firebase and Chaturbate, and returns the client
+// that receives the notifications.
+func (a *account) setupPush(ctx context.Context, client library, env downloader.Env) (pusher, error) {
+	device, err := a.loadDevice()
+	if err != nil {
+		return nil, err
+	}
+	pushClient, err := chaturbate_push.NewClient(env.HTTP, device)
+	if err != nil {
+		return nil, fmt.Errorf("chaturbate_push.NewClient: %w", err)
+	}
+	if _, err = pushClient.Register(ctx, nil); err != nil {
+		return nil, fmt.Errorf("pushClient.Register: %w", err)
+	}
+	if err = a.saveDevice(pushClient.Firebase.Device); err != nil {
+		env.Logger.Error("the push device could not be saved", "error", err)
+	}
+	csrf, err := client.GetPushCSRFToken(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("client.GetPushCSRFToken: %w", err)
+	}
+	if _, err = pushClient.Subscribe(ctx, csrf); err != nil {
+		return nil, fmt.Errorf("pushClient.Subscribe: %w", err)
+	}
+	return pushClient, nil
+}
+
+func (a *account) login(ctx context.Context, env *downloader.CommandEnv) error {
+	user, err := env.Ask(ctx, "User name:")
+	if err != nil {
+		return err
+	}
+	password, err := env.AskSecret(ctx, "Password:")
+	if err != nil {
+		return err
+	}
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		return fmt.Errorf("cookiejar.New: %w", err)
+	}
+	env.HTTP.Jar = jar
+	c, err := chaturbate.NewChaturbateClient(env.HTTP)
+	if err != nil {
+		return fmt.Errorf("chaturbate.NewChaturbateClient: %w", err)
+	}
+	if err = c.Login(ctx, user, password, "/"); err != nil {
+		return fmt.Errorf("client.Login: %w", err)
+	}
+	baseURL, err := url.Parse(chaturbate_constants.BaseURL)
+	if err != nil {
+		return fmt.Errorf("url.Parse: %w", err)
+	}
+	cookies := jar.Cookies(baseURL)
+	if len(cookies) == 0 {
+		return errors.New("the site gave no session")
+	}
+	if err = a.saveCookies(cookies); err != nil {
+		return err
+	}
+	return env.Print("Logged in.")
+}

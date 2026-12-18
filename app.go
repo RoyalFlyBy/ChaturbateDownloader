@@ -20,11 +20,13 @@ var updateKeys []string
 
 // New returns the downloader.
 func New(build downloader.Build) downloader.App {
+	account := &account{}
 	return downloader.App{
 		Name:  "chaturbate_downloader",
 		Build: build,
 		Targets: []downloader.Target{
 			{Flag: "room", Usage: "URL or name of a model's room"},
+			{Flag: "watch", Usage: "room to record when the site says it is live", Watch: true},
 		},
 		// The public key of releases. With it, the program has an update command.
 		UpdateKeys: updateKeys,
@@ -32,13 +34,22 @@ func New(build downloader.Build) downloader.App {
 			{Name: downloader.HLSQuality, Usage: "height of the stream", Rule: downloader.AtMost},
 			{Name: downloader.HLSCodec, Usage: "video codec", Rule: downloader.Prefer, Values: []string{"h264", "h265", "av1", "vp9"}},
 		},
+		Flags:      account.flags,
+		Commands:   account.commands(),
 		HTTPClient: newHTTPClient,
 		New: func(_ context.Context, env downloader.Env) (downloader.Source, error) {
+			if err := account.attachSession(env.HTTP); err != nil {
+				return nil, err
+			}
 			client, err := chaturbate.NewChaturbateClient(env.HTTP)
 			if err != nil {
 				return nil, fmt.Errorf("chaturbate.NewChaturbateClient: %w", err)
 			}
-			return &source{client: client, env: env}, nil
+			result := &source{client: client, env: env}
+			result.setupPush = func(ctx context.Context) (pusher, error) {
+				return account.setupPush(ctx, client, env)
+			}
+			return result, nil
 		},
 	}
 }

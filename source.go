@@ -2,9 +2,11 @@ package chaturbate_downloader
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -12,18 +14,26 @@ import (
 	downloader "github.com/BRUHItsABunny/go-downloader"
 	chaturbate_api "github.com/RoyalFlyBy/go-chaturbate/api"
 	chaturbate_constants "github.com/RoyalFlyBy/go-chaturbate/constants"
+	chaturbate_push "github.com/RoyalFlyBy/go-chaturbate/push"
 )
 
 // library is what the downloader uses of the client library, so that tests can replace it.
 type library interface {
 	GetHLSManifest(ctx context.Context, model string, opts ...gokhttp_requests.Option) (*chaturbate_api.HLSManifestResponse, error)
+	GetPushCSRFToken(ctx context.Context, opts ...gokhttp_requests.Option) (string, error)
 }
 
-// source implements downloader.Source. Nothing in it changes after it was made, since its
-// methods are called from several goroutines.
+// pusher receives the site's push notifications until ctx ends.
+type pusher interface {
+	Listen(ctx context.Context, handler func(*chaturbate_push.Notification), opts *chaturbate_push.ListenOptions) error
+}
+
+// source implements downloader.Source, and downloader.Watcher. Nothing in it changes after
+// it was made, since its methods are called from several goroutines.
 type source struct {
-	client library
-	env    downloader.Env
+	client    library
+	env       downloader.Env
+	setupPush func(ctx context.Context) (pusher, error)
 }
 
 // Items implements downloader.Source. A room is one item, so no request is needed here.
@@ -55,6 +65,64 @@ func (s *source) Plan(ctx context.Context, item downloader.Item) (*downloader.Pl
 	choice.Stream.URL = record.Url
 	plan := downloader.LivePlan(item.Title, fileName(item.ID, time.Now()), choice.Stream)
 	return choice.Apply(plan), nil
+}
+
+// Watch implements downloader.Watcher. It waits for the site to say that the room is online,
+// and adds an item then, which starts recording right away.
+func (s *source) Watch(ctx context.Context, _ downloader.Target, input string, add func(downloader.Item)) error {
+	room, err := roomSlug(input)
+	if err != nil {
+		return err
+	}
+	if s.setupPush == nil {
+		return errors.New("push notifications are not set up")
+	}
+	push, err := s.setupPush(ctx)
+	if err != nil {
+		return fmt.Errorf("the push notifications: %w", err)
+	}
+	err = push.Listen(ctx, func(notification *chaturbate_push.Notification) {
+		notified, online := liveRoom(notification)
+		if online && notified == room {
+			add(downloader.Item{ID: room, Title: room, Live: true})
+		}
+	}, nil)
+	if err != nil {
+		return fmt.Errorf("push.Listen: %w", err)
+	}
+	return nil
+}
+
+// liveRoom reads which room a push notification is about, when it says that the room went
+// online. The notification is the browser one Chaturbate sends: its title ends with
+// "is now online!" and its clickUrl is the room's path, with tracking parameters.
+func liveRoom(notification *chaturbate_push.Notification) (room string, online bool) {
+	if notification == nil || len(notification.RawData) == 0 {
+		return "", false
+	}
+	var payload struct {
+		Title   string `json:"title"`
+		Options struct {
+			Data struct {
+				ClickURL string `json:"clickUrl"`
+			} `json:"data"`
+		} `json:"options"`
+	}
+	if err := json.Unmarshal(notification.RawData, &payload); err != nil {
+		return "", false
+	}
+	if !strings.Contains(strings.ToLower(payload.Title), "is now online") {
+		return "", false
+	}
+	link, err := url.Parse(payload.Options.Data.ClickURL)
+	if err != nil {
+		return "", false
+	}
+	room, err = roomSlug(link.Path)
+	if err != nil {
+		return "", false
+	}
+	return room, true
 }
 
 func (s *source) manifest(ctx context.Context, room string) (*chaturbate_api.HLSManifestResponse, error) {
