@@ -192,13 +192,20 @@ func (a *account) setupPush(ctx context.Context, client library, env downloader.
 	if err != nil {
 		return nil, err
 	}
+	if device != nil {
+		env.Logger.Debug("using the saved push device")
+	} else {
+		env.Logger.Debug("creating a new push device")
+	}
 	pushClient, err := chaturbate_push.NewClient(env.HTTP, device)
 	if err != nil {
 		return nil, fmt.Errorf("chaturbate_push.NewClient: %w", err)
 	}
-	if _, err = pushClient.Register(ctx, nil); err != nil {
+	token, err := pushClient.Register(ctx, nil)
+	if err != nil {
 		return nil, fmt.Errorf("pushClient.Register: %w", err)
 	}
+	env.Logger.Info("push device registered with Firebase", "token", shortToken(token))
 	if err = a.saveDevice(pushClient.Firebase.Device); err != nil {
 		env.Logger.Error("the push device could not be saved", "error", err)
 	}
@@ -206,10 +213,21 @@ func (a *account) setupPush(ctx context.Context, client library, env downloader.
 	if err != nil {
 		return nil, fmt.Errorf("client.GetPushCSRFToken: %w", err)
 	}
-	if _, err = pushClient.Subscribe(ctx, csrf); err != nil {
+	subscription, err := pushClient.Subscribe(ctx, csrf)
+	if err != nil {
 		return nil, fmt.Errorf("pushClient.Subscribe: %w", err)
 	}
+	env.Logger.Info("push notifications registered on Chaturbate", "endpoint", subscription.Endpoint)
 	return pushClient, nil
+}
+
+// shortToken keeps the beginning of the FCM token so the log says which registration it
+// was without writing the whole token.
+func shortToken(token string) string {
+	if len(token) > 16 {
+		return token[:16] + "..."
+	}
+	return token
 }
 
 func (a *account) login(ctx context.Context, env *downloader.CommandEnv) error {

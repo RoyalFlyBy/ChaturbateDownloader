@@ -90,6 +90,11 @@ func (s *source) Watch(ctx context.Context, _ downloader.Target, input string, a
 	if err != nil {
 		return fmt.Errorf("the push notifications: %w", err)
 	}
+	if rooms == nil {
+		s.env.Logger.Info("listening for push notifications of every room going online")
+	} else {
+		s.env.Logger.Info("listening for push notifications", "rooms", input)
+	}
 	var mu sync.Mutex
 	seen := map[string]bool{}
 	err = push.Listen(ctx, func(notification *chaturbate_push.Notification) {
