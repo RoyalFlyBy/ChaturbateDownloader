@@ -169,7 +169,11 @@ func (a *account) attachSession(client *http.Client) error {
 		header = strings.TrimSpace(os.Getenv("CHATURBATE_COOKIES"))
 	}
 	if header != "" {
-		jar.SetCookies(baseURL, chaturbate_client.ParseCookieHeader(header))
+		cookies := chaturbate_client.ParseCookieHeader(header)
+		jar.SetCookies(baseURL, cookies)
+		if err = a.saveCookies(jar.Cookies(baseURL)); err != nil {
+			return fmt.Errorf("the cookies could not be saved: %w", err)
+		}
 	} else {
 		saved, err := a.loadFile()
 		if err != nil {

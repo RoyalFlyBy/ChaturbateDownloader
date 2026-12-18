@@ -14,8 +14,9 @@ func TestAttachSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A cookie header becomes the client's cookies for Chaturbate.
-	header := &account{cookies: "sessionid=secret; csrftoken=token"}
+	// A cookie header becomes the client's cookies for Chaturbate, and is saved.
+	folder := t.TempDir()
+	header := &account{name: "test", folder: folder, cookies: "sessionid=secret; csrftoken=token"}
 	client := &http.Client{}
 	if err = header.attachSession(client); err != nil {
 		t.Fatal(err)
@@ -26,6 +27,18 @@ func TestAttachSession(t *testing.T) {
 	}
 	if got["sessionid"] != "secret" || got["csrftoken"] != "token" {
 		t.Errorf("jar holds %v", got)
+	}
+	later := &account{name: "test", folder: folder}
+	client = &http.Client{}
+	if err = later.attachSession(client); err != nil {
+		t.Fatal(err)
+	}
+	got = map[string]string{}
+	for _, cookie := range client.Jar.Cookies(baseURL) {
+		got[cookie.Name] = cookie.Value
+	}
+	if got["sessionid"] != "secret" || got["csrftoken"] != "token" {
+		t.Errorf("saved CLI cookies: jar holds %v", got)
 	}
 
 	// A login is saved and loaded again, and logout forgets it but keeps the push device.
