@@ -186,18 +186,14 @@ func (a *account) attachSession(client *http.Client) error {
 	return nil
 }
 
-// setupPush registers the push device with Firebase and Chaturbate, and returns the client
-// that receives the notifications.
+// setupPush registers the push device with Firebase and Chaturbate unless a registered one is
+// saved, in which case only the MTalk connection is opened again.
 func (a *account) setupPush(ctx context.Context, client library, env downloader.Env) (pusher, error) {
 	device, err := a.loadDevice()
 	if err != nil {
 		return nil, err
 	}
-	if device != nil {
-		env.Logger.Debug("using the saved push device")
-	} else {
-		env.Logger.Debug("creating a new push device")
-	}
+	registered := pushRegistered(device)
 	pushClient, err := chaturbate_push.NewClient(env.HTTP, device,
 		firebase.WithLogger(env.Logger),
 		firebase.WithLogContext(ctx),
@@ -205,15 +201,17 @@ func (a *account) setupPush(ctx context.Context, client library, env downloader.
 	if err != nil {
 		return nil, fmt.Errorf("chaturbate_push.NewClient: %w", err)
 	}
+	if registered {
+		env.Logger.Info("push device already registered, resuming MTalk connection")
+		return pushClient, nil
+	}
+	env.Logger.Debug("creating a new push device")
 	token, err := pushClient.Register(ctx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("pushClient.Register: %w", err)
 	}
 	env.Logger.Info("push device registered with Firebase", "token", shortToken(token))
 	env.Logger.Debug("push token", "token", token)
-	if err = a.saveDevice(pushClient.Firebase.Device); err != nil {
-		env.Logger.Error("the push device could not be saved", "error", err)
-	}
 	csrf, err := client.GetPushCSRFToken(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("client.GetPushCSRFToken: %w", err)
@@ -222,8 +220,23 @@ func (a *account) setupPush(ctx context.Context, client library, env downloader.
 	if err != nil {
 		return nil, fmt.Errorf("pushClient.Subscribe: %w", err)
 	}
+	// Saved only once both Firebase and Chaturbate accepted it, so a saved device means a
+	// successful registration.
+	if err = a.saveDevice(pushClient.Firebase.Device); err != nil {
+		env.Logger.Error("the push device could not be saved", "error", err)
+	}
 	env.Logger.Info("push notifications registered on Chaturbate", "endpoint", subscription.Endpoint)
 	return pushClient, nil
+}
+
+// pushRegistered reports whether the device has what MTalk needs to log in again, without
+// registering it with Firebase and Chaturbate a second time.
+func pushRegistered(device *firebase_api.FirebaseDevice) bool {
+	return device != nil &&
+		device.GetCheckinAndroidID() != 0 &&
+		device.GetCheckinSecurityToken() != 0 &&
+		device.GetMTalkPrivateKey() != "" &&
+		device.GetMTalkAuthSecret() != ""
 }
 
 // shortToken keeps the beginning of the FCM token so the log says which registration it

@@ -43,12 +43,24 @@ func TestAttachSession(t *testing.T) {
 
 	// A login is saved and loaded again, and logout forgets it but keeps the push device.
 	account := &account{name: "test", folder: t.TempDir()}
-	device := &firebase_api.FirebaseDevice{CheckinAndroidID: 42, MTalkPublicKey: "key", MTalkAuthSecret: "secret"}
+	device := &firebase_api.FirebaseDevice{
+		CheckinAndroidID:     42,
+		CheckinSecurityToken: 7,
+		MTalkPrivateKey:      "private",
+		MTalkPublicKey:       "key",
+		MTalkAuthSecret:      "secret",
+	}
 	if err = account.saveDevice(device); err != nil {
 		t.Fatal(err)
 	}
 	if err = account.saveCookies(client.Jar.Cookies(baseURL)); err != nil {
 		t.Fatal(err)
+	}
+	if pushRegistered(nil) || pushRegistered(&firebase_api.FirebaseDevice{CheckinAndroidID: 42}) {
+		t.Error("an incomplete device is not registered")
+	}
+	if !pushRegistered(device) {
+		t.Error("a checked-in device with push keys is registered")
 	}
 	loaded, err := account.loadDevice()
 	if err != nil || loaded.GetCheckinAndroidID() != 42 || loaded.GetMTalkPublicKey() != "key" {
