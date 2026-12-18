@@ -95,6 +95,7 @@ func (s *source) Watch(ctx context.Context, _ downloader.Target, input string, a
 	} else {
 		s.env.Logger.Info("listening for push notifications", "rooms", input)
 	}
+	s.env.Logger.Debug("connecting to MTalk for push notifications")
 	var mu sync.Mutex
 	seen := map[string]bool{}
 	err = push.Listen(ctx, func(notification *chaturbate_push.Notification) {
@@ -111,12 +112,15 @@ func (s *source) Watch(ctx context.Context, _ downloader.Target, input string, a
 		}
 		mu.Unlock()
 		if !duplicate {
+			s.env.Logger.Info("push notification", "room", notified, "persistent_id", id)
 			add(downloader.Item{ID: notified, Title: notified, Live: true})
 		}
 	}, nil)
 	if err != nil {
+		s.env.Logger.Debug("MTalk connection ended", "error", err)
 		return fmt.Errorf("push.Listen: %w", err)
 	}
+	s.env.Logger.Debug("MTalk connection ended")
 	return nil
 }
 

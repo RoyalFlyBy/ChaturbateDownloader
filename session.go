@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 
+	firebase "github.com/BRUHItsABunny/go-android-firebase"
 	firebase_api "github.com/BRUHItsABunny/go-android-firebase/api"
 	downloader "github.com/BRUHItsABunny/go-downloader"
 	chaturbate "github.com/RoyalFlyBy/go-chaturbate"
@@ -197,7 +198,10 @@ func (a *account) setupPush(ctx context.Context, client library, env downloader.
 	} else {
 		env.Logger.Debug("creating a new push device")
 	}
-	pushClient, err := chaturbate_push.NewClient(env.HTTP, device)
+	pushClient, err := chaturbate_push.NewClient(env.HTTP, device,
+		firebase.WithLogger(env.Logger),
+		firebase.WithLogContext(ctx),
+	)
 	if err != nil {
 		return nil, fmt.Errorf("chaturbate_push.NewClient: %w", err)
 	}
