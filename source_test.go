@@ -20,14 +20,27 @@ import (
 	chaturbate_api "github.com/RoyalFlyBy/go-chaturbate/api"
 )
 
-// fakeLibrary answers with a manifest per room name.
-type fakeLibrary map[string]*chaturbate_api.HLSManifestResponse
+// fakeLibrary answers with a manifest per room name. Each call gets its own token in the
+// stream URL, as the site does, and the test server lets each token be fetched once.
+type fakeLibrary struct {
+	manifests map[string]*chaturbate_api.HLSManifestResponse
+	mu        sync.Mutex
+	tokens    int
+}
 
-func (f fakeLibrary) GetHLSManifest(_ context.Context, model string, _ ...gokhttp_requests.Option) (*chaturbate_api.HLSManifestResponse, error) {
-	if manifest := f[model]; manifest != nil {
-		return manifest, nil
+func (f *fakeLibrary) GetHLSManifest(_ context.Context, model string, _ ...gokhttp_requests.Option) (*chaturbate_api.HLSManifestResponse, error) {
+	manifest := f.manifests[model]
+	if manifest == nil {
+		return nil, errors.New("the room does not exist")
 	}
-	return nil, errors.New("the room does not exist")
+	result := *manifest
+	if result.Url != "" {
+		f.mu.Lock()
+		f.tokens++
+		result.Url = fmt.Sprintf("%s?token=%d", result.Url, f.tokens)
+		f.mu.Unlock()
+	}
+	return &result, nil
 }
 
 const masterPlaylist = `#EXTM3U
@@ -67,6 +80,15 @@ func liveServer(t *testing.T) (string, func(path string) int) {
 		mu.Unlock()
 		switch r.URL.Path {
 		case "/master.m3u8":
+			// As on the site, a token can fetch the master playlist only once.
+			mu.Lock()
+			requested[r.URL.RawQuery]++
+			fetches := requested[r.URL.RawQuery]
+			mu.Unlock()
+			if fetches > 1 {
+				http.Error(w, "w3: session_duplicated", http.StatusForbidden)
+				return
+			}
 			_, _ = fmt.Fprint(w, masterPlaylist)
 		case "/1080.m3u8", "/360.m3u8":
 			_, _ = fmt.Fprint(w, mediaPlaylist)
@@ -108,11 +130,11 @@ func run(t *testing.T, lib library, args ...string) (code int, output, files str
 
 func TestDownloads(t *testing.T) {
 	server, requested := liveServer(t)
-	lib := fakeLibrary{
+	lib := &fakeLibrary{manifests: map[string]*chaturbate_api.HLSManifestResponse{
 		"alice":   {Success: true, RoomStatus: "public", Url: server + "/master.m3u8"},
 		"offline": {Success: true, RoomStatus: "offline"},
 		"private": {Success: true, RoomStatus: "private", HiddenMessage: "tokens please"},
-	}
+	}}
 
 	code, output, files := run(t, lib, "--room=https://chaturbate.com/alice/", "--quality=360p", "--namefmt={id} {quality}")
 	if code != downloader.ExitOK || files != "alice 360p.ts" {

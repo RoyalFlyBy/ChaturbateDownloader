@@ -37,19 +37,35 @@ func (s *source) Items(_ context.Context, _ downloader.Target, input, _ string) 
 
 // Plan implements downloader.Source. A room that is public is a live stream.
 func (s *source) Plan(ctx context.Context, item downloader.Item) (*downloader.Plan, error) {
-	manifest, err := s.client.GetHLSManifest(ctx, item.ID, gokhttp_requests.NewHeaderOption(requestHeaders()))
+	manifest, err := s.manifest(ctx, item.ID)
 	if err != nil {
-		return nil, fmt.Errorf("client.GetHLSManifest: %w", err)
-	}
-	if err = checkManifest(manifest); err != nil {
 		return nil, err
 	}
 	choice, err := (downloader.HLS{URL: manifest.Url, Headers: streamHeaders()}).Choose(ctx, s.env)
 	if err != nil {
 		return nil, fmt.Errorf("HLS.Choose: %w", err)
 	}
+	// The site's master playlist URL can be fetched only once, or the edge answers
+	// "w3: session_duplicated". Choose has used this URL to list the qualities, so ask
+	// for a fresh one for the recording itself.
+	record, err := s.manifest(ctx, item.ID)
+	if err != nil {
+		return nil, err
+	}
+	choice.Stream.URL = record.Url
 	plan := downloader.LivePlan(item.Title, fileName(item.ID, time.Now()), choice.Stream)
 	return choice.Apply(plan), nil
+}
+
+func (s *source) manifest(ctx context.Context, room string) (*chaturbate_api.HLSManifestResponse, error) {
+	manifest, err := s.client.GetHLSManifest(ctx, room, gokhttp_requests.NewHeaderOption(requestHeaders()))
+	if err != nil {
+		return nil, fmt.Errorf("client.GetHLSManifest: %w", err)
+	}
+	if err = checkManifest(manifest); err != nil {
+		return nil, err
+	}
+	return manifest, nil
 }
 
 // requestHeaders are the XHR headers the site's AJAX endpoint expects, in Chrome's order.
