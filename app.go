@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strings"
 
 	gokhttp "github.com/BRUHItsABunny/gOkHttp"
 	gokhttp_ja3spoof "github.com/BRUHItsABunny/gOkHttp-ja3spoof"
@@ -35,7 +36,7 @@ func New(build downloader.Build) downloader.App {
 			{Name: downloader.HLSCodec, Usage: "video codec", Rule: downloader.Prefer, Values: []string{"h264", "h265", "av1", "vp9"}},
 		},
 		Flags:      account.flags,
-		Commands:   account.commands(),
+		Commands:   append(account.commands(), watchCommand()),
 		HTTPClient: newHTTPClient,
 		New: func(_ context.Context, env downloader.Env) (downloader.Source, error) {
 			if err := account.attachSession(env.HTTP); err != nil {
@@ -50,6 +51,19 @@ func New(build downloader.Build) downloader.App {
 				return account.setupPush(ctx, client, env)
 			}
 			return result, nil
+		},
+	}
+}
+
+// watchCommand waits for the site to say that a room went live. Without a room, it records
+// every room the site announces.
+func watchCommand() downloader.Command {
+	return downloader.Command{
+		Name:      "watch",
+		Usage:     "record rooms when they go live; with no room, record every room the site announces",
+		Downloads: true,
+		Run: func(_ context.Context, env *downloader.CommandEnv) error {
+			return env.Download("watch", strings.Join(env.Args, ","))
 		},
 	}
 }

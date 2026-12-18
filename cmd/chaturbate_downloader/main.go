@@ -2,6 +2,8 @@
 package main
 
 import (
+	"os"
+
 	downloader "github.com/BRUHItsABunny/go-downloader"
 	app "github.com/RoyalFlyBy/ChaturbateDownloader"
 )
@@ -10,6 +12,7 @@ import (
 var version, commit, ref, buildTime string
 
 func main() {
+	os.Args = append([]string{os.Args[0]}, app.NormalizeArgs(os.Args[1:])...)
 	app.New(downloader.Build{
 		Version: version,
 		Commit:  commit,

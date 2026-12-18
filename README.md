@@ -11,6 +11,7 @@ go build ./cmd/chaturbate_downloader
 | Record a room | `chaturbate_downloader <url or name>` |
 | Record a list, one per line | `chaturbate_downloader --list rooms.txt` |
 | Record when a room goes live | `chaturbate_downloader --watch <name>` |
+| Record every room that goes live | `chaturbate_downloader --watch` or `chaturbate_downloader watch` |
 | Use a browser session | `--cookies "sessionid=...; csrftoken=..."` or `chaturbate_downloader login` |
 | Pick a quality | `--quality 720p`, after a look at `--list_formats` |
 | Pick a codec | `--codec h264` |

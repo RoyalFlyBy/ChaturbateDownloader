@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	gokhttp_requests "github.com/BRUHItsABunny/gOkHttp/requests"
@@ -67,12 +68,20 @@ func (s *source) Plan(ctx context.Context, item downloader.Item) (*downloader.Pl
 	return choice.Apply(plan), nil
 }
 
-// Watch implements downloader.Watcher. It waits for the site to say that the room is online,
-// and adds an item then, which starts recording right away.
+// Watch implements downloader.Watcher. It waits for the site to say that a room is online,
+// and adds an item then, which starts recording right away. input is a room, or several
+// separated by commas, or empty for every room.
 func (s *source) Watch(ctx context.Context, _ downloader.Target, input string, add func(downloader.Item)) error {
-	room, err := roomSlug(input)
-	if err != nil {
-		return err
+	var rooms map[string]bool
+	if strings.TrimSpace(input) != "" {
+		rooms = map[string]bool{}
+		for _, part := range strings.Split(input, ",") {
+			room, err := roomSlug(part)
+			if err != nil {
+				return err
+			}
+			rooms[room] = true
+		}
 	}
 	if s.setupPush == nil {
 		return errors.New("push notifications are not set up")
@@ -81,10 +90,23 @@ func (s *source) Watch(ctx context.Context, _ downloader.Target, input string, a
 	if err != nil {
 		return fmt.Errorf("the push notifications: %w", err)
 	}
+	var mu sync.Mutex
+	seen := map[string]bool{}
 	err = push.Listen(ctx, func(notification *chaturbate_push.Notification) {
 		notified, online := liveRoom(notification)
-		if online && notified == room {
-			add(downloader.Item{ID: room, Title: room, Live: true})
+		if !online || (rooms != nil && !rooms[notified]) {
+			return
+		}
+		// The same push can arrive twice; it is one room going live.
+		mu.Lock()
+		id := notification.GetPersistentId()
+		duplicate := id != "" && seen[id]
+		if id != "" {
+			seen[id] = true
+		}
+		mu.Unlock()
+		if !duplicate {
+			add(downloader.Item{ID: notified, Title: notified, Live: true})
 		}
 	}, nil)
 	if err != nil {
