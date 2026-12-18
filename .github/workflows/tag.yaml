@@ -24,6 +24,10 @@ jobs:
         run: go test ./...
       - name: Build
         run: VERSION="$GITHUB_REF_NAME" sh _resources/scripts/build.sh
+      - name: Sign
+        env:
+          RELEASE_KEY: ${{ secrets.RELEASE_KEY }}
+        run: go run github.com/BRUHItsABunny/go-downloader/cmd/release sign -name chaturbate_downloader -version "$GITHUB_REF_NAME" dist
       - name: Upload
         uses: softprops/action-gh-release@v2
         with:

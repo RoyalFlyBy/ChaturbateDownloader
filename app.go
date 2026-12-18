@@ -17,7 +17,7 @@ import (
 )
 
 // updateKeys is what "cmd/release keygen" of go-downloader printed.
-var updateKeys []string
+var updateKeys = []string{"zGaW/Jc00sEqmWe96BLqxrLQnfKIeui16x/+3nHEd3w="}
 
 // New returns the downloader.
 func New(build downloader.Build) downloader.App {
