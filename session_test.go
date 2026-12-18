@@ -56,15 +56,21 @@ func TestAttachSession(t *testing.T) {
 	if err = account.saveCookies(client.Jar.Cookies(baseURL)); err != nil {
 		t.Fatal(err)
 	}
-	if pushRegistered(nil) || pushRegistered(&firebase_api.FirebaseDevice{CheckinAndroidID: 42}) {
-		t.Error("an incomplete device is not registered")
+	if hasPushKeys(nil) || hasPushKeys(&firebase_api.FirebaseDevice{MTalkPrivateKey: "private"}) {
+		t.Error("a device without all the push keys has none")
 	}
-	if !pushRegistered(device) {
-		t.Error("a checked-in device with push keys is registered")
+	if !hasPushKeys(device) {
+		t.Error("a device with the key pair and secret has the push keys")
 	}
-	loaded, err := account.loadDevice()
-	if err != nil || loaded.GetCheckinAndroidID() != 42 || loaded.GetMTalkPublicKey() != "key" {
-		t.Fatalf("device: %v, %v", loaded, err)
+	loaded, subscribed, err := account.loadPush()
+	if err != nil || subscribed || loaded.GetCheckinAndroidID() != 42 || loaded.GetMTalkPublicKey() != "key" {
+		t.Fatalf("device: %v, subscribed %v, %v", loaded, subscribed, err)
+	}
+	if err = account.savePush(loaded, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, subscribed, err = account.loadPush(); err != nil || !subscribed {
+		t.Errorf("subscription state was not saved: %v, %v", subscribed, err)
 	}
 	client = &http.Client{}
 	if err = account.attachSession(client); err != nil {
@@ -87,7 +93,7 @@ func TestAttachSession(t *testing.T) {
 	if len(client.Jar.Cookies(baseURL)) != 0 {
 		t.Error("logout kept the cookies")
 	}
-	if loaded, err = account.loadDevice(); err != nil || loaded.GetCheckinAndroidID() != 42 {
-		t.Errorf("logout lost the push device: %v, %v", loaded, err)
+	if loaded, subscribed, err = account.loadPush(); err != nil || !subscribed || loaded.GetCheckinAndroidID() != 42 {
+		t.Errorf("logout lost the push device: %v, %v, %v", loaded, subscribed, err)
 	}
 }

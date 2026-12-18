@@ -35,10 +35,12 @@ type account struct {
 }
 
 // savedAccount is what the file of an account holds. Cookies are the login; Device is the
-// virtual phone that receives the push notifications, so that it stays the same one.
+// virtual phone that receives the push notifications, so that it stays the same one, and
+// PushSubscribed says that Chaturbate accepted its subscription.
 type savedAccount struct {
-	Cookies []*http.Cookie  `json:"cookies,omitempty"`
-	Device  json.RawMessage `json:"device,omitempty"`
+	Cookies        []*http.Cookie  `json:"cookies,omitempty"`
+	Device         json.RawMessage `json:"device,omitempty"`
+	PushSubscribed bool            `json:"push_subscribed,omitempty"`
 }
 
 func (a *account) flags(flags *flag.FlagSet) {
@@ -93,7 +95,7 @@ func (a *account) saveFile(saved *savedAccount) error {
 	if err != nil {
 		return err
 	}
-	if len(saved.Cookies) == 0 && len(saved.Device) == 0 {
+	if len(saved.Cookies) == 0 && len(saved.Device) == 0 && !saved.PushSubscribed {
 		if err = os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("os.Remove: %w", err)
 		}
@@ -127,22 +129,37 @@ func (a *account) saveCookies(cookies []*http.Cookie) error {
 	})
 }
 
-// loadDevice returns the saved push device, or nil when there is none yet.
-func (a *account) loadDevice() (*firebase_api.FirebaseDevice, error) {
+// loadPush returns the saved push device, or nil when there is none yet, and whether
+// Chaturbate accepted its subscription.
+func (a *account) loadPush() (*firebase_api.FirebaseDevice, bool, error) {
 	saved, err := a.loadFile()
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if len(saved.Device) == 0 {
-		return nil, nil
+		return nil, false, nil
 	}
 	device := new(firebase_api.FirebaseDevice)
 	if err = protojson.Unmarshal(saved.Device, device); err != nil {
-		return nil, fmt.Errorf("the saved push device can't be read: %w", err)
+		return nil, false, fmt.Errorf("the saved push device can't be read: %w", err)
 	}
-	return device, nil
+	return device, saved.PushSubscribed, nil
 }
 
+// savePush saves the device and whether Chaturbate accepted its subscription.
+func (a *account) savePush(device *firebase_api.FirebaseDevice, subscribed bool) error {
+	data, err := protojson.Marshal(device)
+	if err != nil {
+		return fmt.Errorf("protojson.Marshal: %w", err)
+	}
+	return a.change(func(saved *savedAccount) error {
+		saved.Device = data
+		saved.PushSubscribed = subscribed
+		return nil
+	})
+}
+
+// saveDevice saves the device, keeping the subscription state as it is.
 func (a *account) saveDevice(device *firebase_api.FirebaseDevice) error {
 	data, err := protojson.Marshal(device)
 	if err != nil {
@@ -186,14 +203,15 @@ func (a *account) attachSession(client *http.Client) error {
 	return nil
 }
 
-// setupPush registers the push device with Firebase and Chaturbate unless a registered one is
-// saved, in which case only the MTalk connection is opened again.
+// setupPush brings the push registration to the point where MTalk can connect, resuming
+// from whatever was saved before: the check-in, the Firebase token, or the subscription
+// on Chaturbate. Each one is saved as soon as it succeeds.
 func (a *account) setupPush(ctx context.Context, client library, env downloader.Env) (pusher, error) {
-	device, err := a.loadDevice()
+	device, subscribed, err := a.loadPush()
 	if err != nil {
 		return nil, err
 	}
-	registered := pushRegistered(device)
+	hadPushKeys := hasPushKeys(device)
 	pushClient, err := chaturbate_push.NewClient(env.HTTP, device,
 		firebase.WithLogger(env.Logger),
 		firebase.WithLogContext(ctx),
@@ -201,41 +219,78 @@ func (a *account) setupPush(ctx context.Context, client library, env downloader.
 	if err != nil {
 		return nil, fmt.Errorf("chaturbate_push.NewClient: %w", err)
 	}
-	if registered {
-		env.Logger.Info("push device already registered, resuming MTalk connection")
-		return pushClient, nil
+	device = pushClient.Firebase.Device
+	// New keys make the subscription on Chaturbate useless, since it holds the old public
+	// key. A new device or one without keys starts over.
+	if device == nil || !hadPushKeys {
+		subscribed = false
+		if err = a.savePush(device, false); err != nil {
+			env.Logger.Error("the push device could not be saved", "error", err)
+		}
 	}
-	env.Logger.Debug("creating a new push device")
-	token, err := pushClient.Register(ctx, nil)
-	if err != nil {
-		return nil, fmt.Errorf("pushClient.Register: %w", err)
+
+	// 1. The check-in is what every Firebase call and MTalk need.
+	if !device.HasCheckin() {
+		env.Logger.Info("checking the push device in with Google")
+		if _, err = pushClient.Firebase.Checkin(ctx, pushClient.AppData, "", ""); err != nil {
+			return nil, fmt.Errorf("pushClient.Firebase.Checkin: %w", err)
+		}
+		env.Logger.Info("push device checked in", "android_id", device.GetCheckinAndroidID())
+		if err = a.savePush(device, false); err != nil {
+			env.Logger.Error("the push device could not be saved", "error", err)
+		}
+	} else {
+		env.Logger.Debug("reusing the saved push check-in", "android_id", device.GetCheckinAndroidID())
 	}
-	env.Logger.Info("push device registered with Firebase", "token", shortToken(token))
-	env.Logger.Debug("push token", "token", token)
-	csrf, err := client.GetPushCSRFToken(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("client.GetPushCSRFToken: %w", err)
+
+	// 2. The web-push token makes the subscription on Chaturbate. It is saved on the
+	// device under the browser's package ID.
+	packageID := pushClient.AppData.PackageID
+	token, hasToken := device.NotificationToken(packageID)
+	if !hasToken {
+		env.Logger.Info("registering the push device with Firebase")
+		token, err = pushClient.Register(ctx, nil)
+		if err != nil {
+			return nil, fmt.Errorf("pushClient.Register: %w", err)
+		}
+		env.Logger.Info("push device registered with Firebase", "token", shortToken(token))
+		env.Logger.Debug("push token", "token", token)
+		// A new token is a new endpoint for Chaturbate.
+		subscribed = false
+		if err = a.savePush(device, false); err != nil {
+			env.Logger.Error("the push device could not be saved", "error", err)
+		}
+	} else {
+		env.Logger.Debug("reusing the saved push token", "token", shortToken(token))
 	}
-	subscription, err := pushClient.Subscribe(ctx, csrf)
-	if err != nil {
-		return nil, fmt.Errorf("pushClient.Subscribe: %w", err)
+
+	// 3. The subscription on Chaturbate points its pushes at that token and the device's
+	// public key.
+	if !subscribed {
+		csrf, csrfErr := client.GetPushCSRFToken(ctx)
+		if csrfErr != nil {
+			return nil, fmt.Errorf("client.GetPushCSRFToken: %w", csrfErr)
+		}
+		subscription := pushClient.Subscription(token)
+		if err = pushClient.Chaturbate.UpdatePush(ctx, csrf, subscription, false); err != nil {
+			return nil, fmt.Errorf("pushClient.Chaturbate.UpdatePush: %w", err)
+		}
+		env.Logger.Info("push notifications registered on Chaturbate", "endpoint", subscription.Endpoint)
+		if err = a.savePush(device, true); err != nil {
+			env.Logger.Error("the push device could not be saved", "error", err)
+		}
+	} else {
+		env.Logger.Info("using the saved push subscription, resuming MTalk connection")
 	}
-	// Saved only once both Firebase and Chaturbate accepted it, so a saved device means a
-	// successful registration.
-	if err = a.saveDevice(pushClient.Firebase.Device); err != nil {
-		env.Logger.Error("the push device could not be saved", "error", err)
-	}
-	env.Logger.Info("push notifications registered on Chaturbate", "endpoint", subscription.Endpoint)
 	return pushClient, nil
 }
 
-// pushRegistered reports whether the device has what MTalk needs to log in again, without
-// registering it with Firebase and Chaturbate a second time.
-func pushRegistered(device *firebase_api.FirebaseDevice) bool {
+// hasPushKeys reports whether the device has the key pair and secret that the subscription
+// on Chaturbate was made with.
+func hasPushKeys(device *firebase_api.FirebaseDevice) bool {
 	return device != nil &&
-		device.GetCheckinAndroidID() != 0 &&
-		device.GetCheckinSecurityToken() != 0 &&
 		device.GetMTalkPrivateKey() != "" &&
+		device.GetMTalkPublicKey() != "" &&
 		device.GetMTalkAuthSecret() != ""
 }
 
