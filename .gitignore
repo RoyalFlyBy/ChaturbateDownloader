@@ -1,5 +1,7 @@
+dist/
+*.exe
+*.log
+*.part.*
+*.state
 .env
-ChaturbateDownloader.log
-*.ts
-.idea
-/.idea/
+release.key

@@ -1,0 +1,58 @@
+#!/bin/sh
+# Runs golangci-lint and govulncheck before a commit that touches Go code.
+#
+# Enable once per clone:   git config core.hooksPath .githooks
+# Skip a check for one commit:   SKIP=govulncheck git commit ...
+#                                SKIP=golangci-lint,govulncheck git commit ...
+
+# Only act when the commit touches Go code or dependencies.
+if git diff --cached --quiet --diff-filter=ACMR -- '*.go' go.mod go.sum; then
+	exit 0
+fi
+
+cd "$(git rev-parse --show-toplevel)" || exit 1
+
+skipped() {
+	case ",${SKIP:-}," in
+	*",$1,"*) return 0 ;;
+	esac
+	return 1
+}
+
+need() {
+	if ! command -v "$1" >/dev/null 2>&1; then
+		echo "pre-commit: $1 is not installed. Install it with:" >&2
+		echo "    $2" >&2
+		echo "or skip it for this commit with: SKIP=$1 git commit ..." >&2
+		exit 1
+	fi
+}
+
+status=0
+
+if skipped golangci-lint; then
+	echo "pre-commit: skipping golangci-lint"
+else
+	need golangci-lint "go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest"
+	echo "pre-commit: golangci-lint"
+	if git rev-parse --verify --quiet HEAD >/dev/null; then
+		# Report only problems in lines that changed since the last commit, so old
+		# findings don't block unrelated work. CI reports everything.
+		golangci-lint run --new-from-rev=HEAD ./... || status=1
+	else
+		golangci-lint run ./... || status=1
+	fi
+fi
+
+if skipped govulncheck; then
+	echo "pre-commit: skipping govulncheck"
+else
+	need govulncheck "go install golang.org/x/vuln/cmd/govulncheck@latest"
+	echo "pre-commit: govulncheck"
+	govulncheck ./... || status=1
+fi
+
+if [ "$status" -ne 0 ]; then
+	echo "pre-commit: checks failed, commit aborted" >&2
+fi
+exit "$status"

@@ -1,0 +1,20 @@
+#!/bin/sh
+# Keeps commits single-author: removes "Co-authored-by:" trailers from the commit
+# message, so no one but the committer is credited as an author.
+#
+# Enable once per clone:   git config core.hooksPath .githooks
+# Keep the trailers for one commit:   SKIP=co-authors git commit ...
+
+case ",${SKIP:-}," in
+*",co-authors,"*) exit 0 ;;
+esac
+
+file="$1"
+pattern='^[[:space:]]*co-authored-by[[:space:]]*:'
+
+if grep -Eqi "$pattern" "$file"; then
+	grep -Evi "$pattern" "$file" >"$file.tmp"
+	mv "$file.tmp" "$file"
+	echo "commit-msg: removed Co-authored-by trailer(s), commits in this repo have one author" >&2
+fi
+exit 0
