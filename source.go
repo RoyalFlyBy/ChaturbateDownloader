@@ -100,21 +100,29 @@ func (s *source) Watch(ctx context.Context, _ downloader.Target, input string, a
 	seen := map[string]bool{}
 	err = push.Listen(ctx, func(notification *chaturbate_push.Notification) {
 		notified, online := liveRoom(notification)
-		if !online || (rooms != nil && !rooms[notified]) {
+		id := notification.GetPersistentId()
+		s.env.Logger.Debug("push notification received", "room", notified, "online", online, "persistent_id", id)
+		if !online {
+			s.env.Logger.Debug("push notification is not a room going online", "persistent_id", id)
+			return
+		}
+		if rooms != nil && !rooms[notified] {
+			s.env.Logger.Debug("push notification is for another room", "room", notified, "persistent_id", id)
 			return
 		}
 		// The same push can arrive twice; it is one room going live.
 		mu.Lock()
-		id := notification.GetPersistentId()
 		duplicate := id != "" && seen[id]
 		if id != "" {
 			seen[id] = true
 		}
 		mu.Unlock()
-		if !duplicate {
-			s.env.Logger.Info("push notification", "room", notified, "persistent_id", id)
-			add(downloader.Item{ID: notified, Title: notified, Live: true})
+		if duplicate {
+			s.env.Logger.Debug("push notification arrived twice", "room", notified, "persistent_id", id)
+			return
 		}
+		s.env.Logger.Info("room is online", "room", notified, "persistent_id", id)
+		add(downloader.Item{ID: notified, Title: notified, Live: true})
 	}, nil)
 	if err != nil {
 		s.env.Logger.Debug("MTalk connection ended", "error", err)
